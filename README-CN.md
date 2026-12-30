@@ -2,4 +2,8 @@
 
 [English](README.md) | 简体中文
 
-QCP 包帧编解码：version/kind/priority/flags、seq_id（u64）、path_id（u32）、payload、CRC32 IEEE，外加明文 UDP 传输，以及带 ACK、去重、重传和过期机制的有界停等 ARQ 会话。不包含拥塞控制或分片。
+QCP 纯 Wang 帧编解码：小写十六进制、u8 头字段、当前 SeqID 为 0..2^63−1（拒绝最高位为 1 的协议值）、u32 PathID、u16 长度和 CRC32。明文 IPv4 UDP，不保证真实性、拥塞控制、分片或生产可靠性。
+
+会话使用 `Qcp.OpenSession` / `OpenSessionWithHistory`；通过所有者方法 `QueueData`、`AcceptAck`、`AcceptData`、`Retransmit` 和显式过期操作变更状态。窗口 1–256，ACK 与接收历史各 1–4096（默认 4096）；容量不足拒绝新记录，不静默驱逐。过期后对应序号不再保证去重。确定的发送前拒绝不修改序号或待发送状态，尝试发送前保守占用序号，未知结果不自动重放。调用方必须持有有效 UDP 句柄，运行时网络错误可能终止调用。远端身份、消息生命周期由调用方管理。
+
+当前 `CWANG=0` 主平台源码 VM 10/10，严格所有权通过，另通过直接受影响的完整数据报容量测试。只使用合成本地回环，不宣称生产吞吐或安全传输。

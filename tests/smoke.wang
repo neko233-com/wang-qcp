@@ -1,8 +1,8 @@
-import "../src/lib.wang" as qcp;
+import "../src/lib.wang" as Qcp;
 
 fn main() {
-    let p = qcp.NewPacket(1, 2, 10, 3, "cafe");
-    let wire: string = qcp.Encode(p);
+    const p = Qcp.NewPacket(1, 2, 10, 3, "cafe");
+    const wire: string = Qcp.Encode(p);
     Io.Println(wire);
-    Io.Println(qcp.Decode(wire).SeqId);
+    Io.Println(Qcp.Decode(wire).SeqId);
 }

@@ -1,10 +1,10 @@
-import "../src/lib.wang" as qcp;
+import "../src/lib.wang" as Qcp;
 
 @Test
 fn roundtrip_preserves_header_and_payload() {
-    let p = qcp.NewPacket(3, 2, 424242, 7, "deadbeef");
-    let wire: string = qcp.Encode(p);
-    let d = qcp.Decode(wire);
+    const p = Qcp.NewPacket(3, 2, 424242, 7, "deadbeef");
+    const wire: string = Qcp.Encode(p);
+    const d = Qcp.Decode(wire);
     Assert(d.Ok);
     AssertEq(d.Version, 1);
     AssertEq(d.Kind, 3);
@@ -16,100 +16,140 @@ fn roundtrip_preserves_header_and_payload() {
 
 @Test
 fn frame_layout_is_stable() {
-    let p = qcp.NewPacket(1, 0, 1, 1, "");
-    let wire: string = qcp.Encode(p);
+    const p = Qcp.NewPacket(1, 0, 1, 1, "");
+    const wire: string = Qcp.Encode(p);
     AssertEq(wire.Len(), 44);
     Assert(wire.StartsWith("010100000000000000000001000000010000"));
-    AssertEq(qcp.Decode(wire).PayloadHex, "");
+    AssertEq(Qcp.Decode(wire).PayloadHex, "");
 }
 
 @Test
 fn detects_corrupted_crc() {
-    let wire: string = qcp.Encode(qcp.NewPacket(1, 0, 5, 1, "aa"));
-    let flipped: string = wire.Substr(0, wire.Len() - 1) + "0";
+    const wire: string = Qcp.Encode(Qcp.NewPacket(1, 0, 5, 1, "aa"));
+    const flipped: string = wire.Substr(0, wire.Len() - 1) + "0";
     if (flipped != wire) {
-        let d = qcp.Decode(flipped);
+        const d = Qcp.Decode(flipped);
         Assert(!d.Ok);
         AssertEq(d.Error, "bad_crc");
     }
-    let last: string = wire.Substr(wire.Len() - 1, 1);
+    const last: string = wire.Substr(wire.Len() - 1, 1);
     var replacement: string = "1";
     if (last == "1") { replacement = "2"; }
-    let bad: string = wire.Substr(0, wire.Len() - 1) + replacement;
-    AssertEq(qcp.Decode(bad).Error, "bad_crc");
+    const bad: string = wire.Substr(0, wire.Len() - 1) + replacement;
+    AssertEq(Qcp.Decode(bad).Error, "bad_crc");
 }
 
 @Test
 fn rejects_truncated_and_version_mismatch() {
-    AssertEq(qcp.Decode("0102").Error, "truncated_frame");
-    let p = qcp.NewPacket(1, 0, 1, 1, "");
-    let wire: string = qcp.Encode(p);
-    let v2: string = "02" + wire.Substr(2, wire.Len() - 2);
-    AssertEq(qcp.Decode(v2).Error, "unsupported_version");
+    AssertEq(Qcp.Decode("0102").Error, "truncated_frame");
+    const p = Qcp.NewPacket(1, 0, 1, 1, "");
+    const wire: string = Qcp.Encode(p);
+    const v2: string = "02" + wire.Substr(2, wire.Len() - 2);
+    AssertEq(Qcp.Decode(v2).Error, "unsupported_version");
 }
 
 @Test
 fn rejects_payload_length_mismatch() {
-    let wire: string = qcp.Encode(qcp.NewPacket(1, 0, 1, 1, "aa"));
-    let cut: string = wire.Substr(0, wire.Len() - 2);
-    AssertEq(qcp.Decode(cut).Error, "length_mismatch");
+    const wire: string = Qcp.Encode(Qcp.NewPacket(1, 0, 1, 1, "aa"));
+    const cut: string = wire.Substr(0, wire.Len() - 2);
+    AssertEq(Qcp.Decode(cut).Error, "length_mismatch");
 }
 
 @Test
 fn udp_roundtrip_and_ack_session() {
-    let rx = Net.UdpBind("127.0.0.1:0");
-    let tx = Net.UdpBind("127.0.0.1:0");
+    const rx = Net.UdpBind("127.0.0.1:0");
+    const tx = Net.UdpBind("127.0.0.1:0");
     Net.SetTimeout(rx, 3000);
     Net.SetTimeout(tx, 3000);
-    let peer: string = Net.LocalAddr(rx);
-    let sender = qcp.OpenSession(peer, 9, 2);
-    let receiver = qcp.OpenSession(Net.LocalAddr(tx), 9, 2);
-    let seq: int64 = qcp.QueueData(tx, sender, 1, 3, "cafe");
+    const peer: string = Net.LocalAddr(rx);
+    const sender = Qcp.OpenSession(peer, 9, 2);
+    const receiver = Qcp.OpenSession(Net.LocalAddr(tx), 9, 2);
+    const seq: int64 = sender.QueueData(tx, 1, 3, "cafe");
     AssertEq(seq, 1);
-    AssertEq(qcp.PendingCount(sender), 1);
-    let inbound = qcp.RecvFrame(rx, 1024);
+    AssertEq(sender.PendingCount(), 1);
+    const inbound = Qcp.RecvFrame(rx, 1024);
     Assert(inbound.Ok && inbound.Kind == 1 && inbound.PayloadHex == "cafe");
-    Assert(qcp.AcceptData(receiver, inbound));
-    Assert(!qcp.AcceptData(receiver, inbound));
-    AssertEq(receiver.Duplicates, 1);
-    Assert(qcp.SendAck(rx, receiver, inbound.SeqId));
-    let ack = qcp.RecvFrame(tx, 1024);
+    Assert(receiver.AcceptData(inbound));
+    Assert(!receiver.AcceptData(inbound));
+    AssertEq(receiver.DuplicateCount(), 1);
+    Assert(receiver.SendAck(rx, inbound.SeqId));
+    const ack = Qcp.RecvFrame(tx, 1024);
     Assert(ack.Ok && ack.Kind == 2 && ack.SeqId == 1);
-    Assert(qcp.AcceptAck(sender, ack));
-    AssertEq(qcp.PendingCount(sender), 0);
-    Assert(qcp.ExpireAck(sender, 1));
-    Assert(!qcp.AcceptAck(sender, ack));
+    Assert(sender.AcceptAck(ack));
+    AssertEq(sender.PendingCount(), 0);
+    Assert(sender.ExpireAck(1));
+    Assert(!sender.AcceptAck(ack));
     Net.Close(tx);
     Net.Close(rx);
 }
 
 @Test
 fn arq_window_retransmit_and_expiry() {
-    let rx = Net.UdpBind("127.0.0.1:0");
-    let tx = Net.UdpBind("127.0.0.1:0");
+    const rx = Net.UdpBind("127.0.0.1:0");
+    const tx = Net.UdpBind("127.0.0.1:0");
     Net.SetTimeout(rx, 3000);
-    let peer: string = Net.LocalAddr(rx);
-    let s = qcp.OpenSession(peer, 2, 1);
-    AssertEq(qcp.QueueData(tx, s, 1, 0, "aa"), 1);
-    AssertEq(qcp.QueueData(tx, s, 1, 0, "bb"), 0);
-    let first = qcp.RecvFrame(rx, 1024);
+    const peer: string = Net.LocalAddr(rx);
+    const s = Qcp.OpenSession(peer, 2, 1);
+    AssertEq(s.QueueData(tx, 1, 0, "aa"), 1);
+    AssertEq(s.QueueData(tx, 1, 0, "bb"), 0);
+    const first = Qcp.RecvFrame(rx, 1024);
     Assert(first.Ok && first.SeqId == 1);
-    AssertEq(qcp.Retransmit(tx, s, 4, 1), 1);
-    let again = qcp.RecvFrame(rx, 1024);
+    AssertEq(s.Retransmit(tx, 4, 1), 1);
+    const again = Qcp.RecvFrame(rx, 1024);
     Assert(again.Ok && again.SeqId == 1 && again.PayloadHex == "aa");
-    AssertEq(qcp.Retransmit(tx, s, 4, 1), 0);
-    AssertEq(qcp.PendingCount(s), 0);
-    AssertEq(qcp.QueueData(tx, s, 1, 0, "cc"), 2);
+    AssertEq(s.Retransmit(tx, 4, 1), 0);
+    AssertEq(s.PendingCount(), 0);
+    AssertEq(s.QueueData(tx, 1, 0, "cc"), 2);
     Net.Close(tx);
     Net.Close(rx);
 }
 
 @Test
 fn arq_rejects_foreign_path_and_unsent_queue() {
-    let s = qcp.OpenSession("127.0.0.1:1", 5, 2);
-    let wrong = qcp.NewPacket(2, 0, 1, 6, "");
-    Assert(!qcp.AcceptAck(s, wrong));
-    let empty = qcp.OpenSession("", 1, 1);
-    AssertEq(qcp.QueueData(0, empty, 1, 0, ""), 0);
-    AssertEq(qcp.Retransmit(0, s, 1, 1), 0);
+    const s = Qcp.OpenSession("127.0.0.1:1", 5, 2);
+    const wrong = Qcp.NewPacket(2, 0, 1, 6, "");
+    Assert(!s.AcceptAck(wrong));
+    const empty = Qcp.OpenSession("", 1, 1);
+    AssertEq(empty.QueueData(0, 1, 0, ""), 0);
+    AssertEq(s.Retransmit(0, 1, 1), 0);
+}
+
+@Test
+fn CanonicalCodecRejectsMalformedAndOverflow() {
+    Assert(!Qcp.NewPacket(256,0,1,1,"").Ok);
+    Assert(!Qcp.NewPacket(1,-1,1,1,"").Ok);
+    Assert(!Qcp.NewPacket(1,0,-1,1,"").Ok);
+    Assert(!Qcp.NewPacket(1,0,1,4294967296,"").Ok);
+    Assert(!Qcp.NewPacket(1,0,1,1,"A0").Ok);
+    Assert(!Qcp.NewPacket(1,0,1,1,"0").Ok);
+    Assert(!Qcp.NewPacket(1,0,1,1,"zz").Ok);
+    const good=Qcp.Encode(Qcp.NewPacket(255,255,9223372036854775807,4294967295,"00"));
+    AssertEq(Qcp.Decode(good).SeqId,9223372036854775807);
+    AssertEq(Qcp.Decode(good.Substr(0,8)+"8"+good.Substr(9,good.Len()-9)).Error,"seq_out_of_range");
+    AssertEq(Qcp.Decode(good.Substr(0,good.Len()-1)+"g").Error,"invalid_hex");
+    AssertEq(Qcp.Encode(Qcp.NewPacket(1,0,1,1,"zz")),"");
+}
+@Test
+fn QueueAdmissionAndHistoryAreExplicit() {
+    const s=Qcp.OpenSessionWithHistory("127.0.0.1:9",1,1,2);
+    AssertEq(s.QueueData(0,1,0,"aa"),0);
+    AssertEq(s.QueueStatus(),"Rejected"); AssertEq(s.PendingCount(),0); AssertEq(s.LastUncertainSeq(),0);
+    Assert(s.AcceptData(Qcp.NewPacket(1,0,1,1,"aa")));
+    Assert(s.AcceptData(Qcp.NewPacket(1,0,2,1,"aa")));
+    Assert(!s.AcceptData(Qcp.NewPacket(1,0,3,1,"aa"))); AssertEq(s.ReceiveStatus(),"Capacity");
+    Assert(!s.AcceptData(Qcp.NewPacket(1,0,1,1,"aa"))); AssertEq(s.ReceiveStatus(),"Duplicate");
+    Assert(s.ExpireReceived(1)); Assert(s.AcceptData(Qcp.NewPacket(1,0,3,1,"aa")));
+    Assert(!s.ExpireReceived(1));
+    const rx=Net.UdpBind("127.0.0.1:0"); const tx=Net.UdpBind("127.0.0.1:0");
+    Net.SetTimeout(rx,1000); const q=Qcp.OpenSessionWithHistory(Net.LocalAddr(rx),1,1,1);
+    AssertEq(q.QueueData(tx,1,0,"xx"),0); AssertEq(q.PendingCount(),0);
+    AssertEq(q.QueueData(tx,1,0,"aa"),1); AssertEq(q.QueueStatus(),"Queued"); Assert(Qcp.RecvFrame(rx,1024).Ok);
+    Assert(q.AcceptAck(Qcp.AckPacket(1,1)));
+    AssertEq(q.QueueData(tx,1,0,"bb"),2); Assert(Qcp.RecvFrame(rx,1024).Ok);
+    Assert(!q.AcceptAck(Qcp.AckPacket(2,1))); AssertEq(q.PendingCount(),1);
+    Assert(q.ExpireAck(1)); Assert(q.AcceptAck(Qcp.AckPacket(2,1))); AssertEq(q.PendingCount(),0);
+    const valid=Qcp.Encode(Qcp.NewPacket(1,0,1,1,"aa"));
+    AssertEq(Net.UdpSend(tx,Net.LocalAddr(rx),valid+"aa"),valid.Len()+2);
+    AssertEq(Qcp.RecvFrame(rx,valid.Len()).Error,"datagram_limit");
+    Net.Close(rx); Net.Close(tx);
 }

@@ -1,9 +1,9 @@
 // wang-qcp — Minimal QCP packet frame codec (header + payload + CRC32 IEEE). Codec + UDP transport over Wang Net (no congestion control or fragmentation).
 
-import checksum;
+import Checksum;
 
 fn HexByte(v: int64) -> string {
-    let digits: string = "0123456789abcdef";
+    const digits: string = "0123456789abcdef";
     return digits.Substr(((v % 256) / 16) as int32, 1) + digits.Substr((v % 16) as int32, 1);
 }
 
@@ -34,9 +34,9 @@ fn ReadBE(hex: string, pos: int64, width: int64) -> int64 {
     var v: int64 = 0;
     var i: int64 = 0;
     while (i < width) {
-        let c: string = hex.Substr((pos + i * 2) as int32, 2);
-        let hi: int64 = HexVal(c.Substr(0, 1));
-        let lo: int64 = HexVal(c.Substr(1, 1));
+        const c: string = hex.Substr((pos + i * 2) as int32, 2);
+        const hi: int64 = HexVal(c.Substr(0, 1));
+        const lo: int64 = HexVal(c.Substr(1, 1));
         v = v * 256 + hi * 16 + lo;
         i += 1;
     }
@@ -55,15 +55,34 @@ pub class Packet {
     Error: string;
 }
 
+fn CanonicalHex(value: string, maxChars: int32) -> bool {
+    if (value.Len() > maxChars || value.Len() % 2 != 0) { return false; }
+    const raw = value.AsBytes();
+    if (raw.Len() != value.Len()) { return false; }
+    for i in 0..raw.Len() {
+        const c = raw[i] as int32;
+        if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) { return false; }
+    }
+    return true;
+}
+fn ValidFields(kind:int64,priority:int64,flags:int64,seq:int64,path:int64,payload:string)->bool {
+    return kind>=0 && kind<=255 && priority>=0 && priority<=255 && flags>=0 && flags<=255 && seq>=0 && path>=0 && path<=4294967295 && CanonicalHex(payload,131070);
+}
+fn InvalidPacket(code:string)->Packet {
+    return new Packet { Ok:false, Version:0,Kind:0,Priority:0,Flags:0,SeqId:0,PathId:0,PayloadHex:"",Error:code };
+}
+
 pub fn NewPacket(kind: int64, priority: int64, seq_id: int64, path_id: int64, payload_hex: string) -> Packet {
+    if (!ValidFields(kind,priority,0,seq_id,path_id,payload_hex)) { return InvalidPacket("invalid_fields"); }
     return new Packet { Ok: true, Version: 1, Kind: kind, Priority: priority, Flags: 0, SeqId: seq_id, PathId: path_id, PayloadHex: payload_hex, Error: "" };
 }
 
 pub fn Encode(p: Packet) -> string {
-    let plen: int64 = p.PayloadHex.Len() / 2;
+    if (!p.Ok || p.Version != 1 || !ValidFields(p.Kind,p.Priority,p.Flags,p.SeqId,p.PathId,p.PayloadHex)) { return ""; }
+    const plen: int64 = p.PayloadHex.Len() / 2;
     var body: string = HexByte(1) + HexByte(p.Kind) + HexByte(p.Priority) + HexByte(p.Flags);
     body += IntHexBE(p.SeqId, 8) + IntHexBE(p.PathId, 4) + IntHexBE(plen, 2) + p.PayloadHex;
-    let crc: int64 = checksum.crc32(Crypto.HexDecodeBytes(body));
+    const crc: int64 = Checksum.crc32(Crypto.HexDecodeBytes(body));
     return body + IntHexBE(crc, 4);
 }
 
@@ -71,17 +90,19 @@ pub fn Decode(hex: string) -> Packet {
     if (hex.Len() < 44 || hex.Len() % 2 != 0) {
         return new Packet { Ok: false, Version: 0, Kind: 0, Priority: 0, Flags: 0, SeqId: 0, PathId: 0, PayloadHex: "", Error: "truncated_frame" };
     }
-    let version: int64 = ReadBE(hex, 0, 1);
+    if (!CanonicalHex(hex,131114)) { return InvalidPacket("invalid_hex"); }
+    if (HexVal(hex.Substr(8,1)) >= 8) { return InvalidPacket("seq_out_of_range"); }
+    const version: int64 = ReadBE(hex, 0, 1);
     if (version != 1) {
         return new Packet { Ok: false, Version: version, Kind: 0, Priority: 0, Flags: 0, SeqId: 0, PathId: 0, PayloadHex: "", Error: "unsupported_version" };
     }
-    let plen: int64 = ReadBE(hex, 32, 2);
+    const plen: int64 = ReadBE(hex, 32, 2);
     if (hex.Len() != 36 + plen * 2 + 8) {
         return new Packet { Ok: false, Version: version, Kind: 0, Priority: 0, Flags: 0, SeqId: 0, PathId: 0, PayloadHex: "", Error: "length_mismatch" };
     }
-    let body: string = hex.Substr(0, (36 + plen * 2) as int32);
-    let want: int64 = ReadBE(hex, 36 + plen * 2, 4);
-    let got: int64 = checksum.crc32(Crypto.HexDecodeBytes(body));
+    const body: string = hex.Substr(0, (36 + plen * 2) as int32);
+    const want: int64 = ReadBE(hex, 36 + plen * 2, 4);
+    const got: int64 = Checksum.crc32(Crypto.HexDecodeBytes(body));
     if (want != got) {
         return new Packet { Ok: false, Version: version, Kind: 0, Priority: 0, Flags: 0, SeqId: 0, PathId: 0, PayloadHex: "", Error: "bad_crc" };
     }
@@ -101,18 +122,21 @@ pub fn Decode(hex: string) -> Packet {
 // ---- UDP transport and a small stop-and-wait ARQ session ----
 
 pub fn AckPacket(seq_id: int64, path_id: int64) -> Packet {
-    let p = NewPacket(2, 0, seq_id, path_id, "");
+    const p = NewPacket(2, 0, seq_id, path_id, "");
     return p;
 }
 
 pub fn SendFrame(socket: int64, peer: string, p: Packet) -> bool {
     if (socket <= 0 || peer == "") { return false; }
-    let wire: string = Encode(p);
+    const wire: string = Encode(p);
+    if (wire == "" || wire.Len() > 65507) { return false; }
     return Net.UdpSend(socket, peer, wire) == wire.Len();
 }
 
 pub fn RecvFrame(socket: int64, max_bytes: int32) -> Packet {
-    let wire: string = Net.UdpRecv(socket, max_bytes);
+    if (socket <= 0 || max_bytes < 44 || max_bytes > 65507) { return InvalidPacket("invalid_receive_limit"); }
+    const wire: string = Net.UdpRecv(socket, 65507);
+    if (wire.Len() > max_bytes) { return InvalidPacket("datagram_limit"); }
     if (wire == "") {
         return new Packet { Ok: false, Version: 0, Kind: 0, Priority: 0, Flags: 0, SeqId: 0, PathId: 0, PayloadHex: "", Error: "empty_datagram" };
     }
@@ -120,112 +144,132 @@ pub fn RecvFrame(socket: int64, max_bytes: int32) -> Packet {
 }
 
 pub class Session {
-    Peer: string;
-    PathId: int64;
-    NextSeq: int64;
-    Window: int64;
-    Pending: Map<int64, string>;
-    Retries: Map<int64, int64>;
-    Acked: Map<int64, bool>;
-    Received: Map<int64, bool>;
-    Sent: int64;
-    Retransmitted: int64;
-    Duplicates: int64;
+    private Peer: string;
+    private PathId: int64;
+    private NextSeq: int64;
+    private Window: int64;
+    private HistoryLimit: int64;
+    private Pending: Map<int64, string>;
+    private Retries: Map<int64, int64>;
+    private Acked: Map<int64, bool>;
+    private Received: Map<int64, bool>;
+    private Sent: int64;
+    private Retransmitted: int64;
+    private Duplicates: int64;
+    private LastQueue: string;
+    private LastReceive: string;
+    private UncertainSeq: int64;
+    pub fn QueueStatus()->string { return self.LastQueue; }
+    pub fn ReceiveStatus()->string { return self.LastReceive; }
+    pub fn LastUncertainSeq()->int64 { return self.UncertainSeq; }
+    pub fn DuplicateCount()->int64 { return self.Duplicates; }
+
+    pub fn PendingCount() -> int64 { return self.Pending.Len(); }
+    pub fn InFlight() -> bool { return self.Pending.Len() > 0; }
+
+    // Queues one data packet if the window allows it; returns seq id or 0 when full.
+    pub fn QueueData(socket: int64, kind: int64, priority: int64, payload_hex: string) -> int64 {
+        self.LastQueue="Rejected";
+        self.UncertainSeq=0;
+        if (socket<=0 || self.Peer=="" || self.Window<1 || self.Pending.Len()>=self.Window || self.NextSeq>=9223372036854775807 || kind==2) { return 0; }
+        const seq=self.NextSeq;
+        const p=NewPacket(kind,priority,seq,self.PathId,payload_hex);
+        const wire=Encode(p);
+        if (wire=="" || wire.Len()>65507) { return 0; }
+        // Mark an attempted dispatch before invoking the fallible runtime.
+        self.NextSeq+=1; self.LastQueue="UnknownOutcome"; self.UncertainSeq=seq;
+        const sent=Net.UdpSend(socket,self.Peer,wire);
+        if (sent!=wire.Len()) { return 0; }
+        self.UncertainSeq=0;
+        self.Pending.Set(seq,wire); self.Retries.Set(seq,0); self.Sent+=1;
+        self.LastQueue="Queued";
+        return seq;
+    }
+
+    // Handles an ACK packet. Returns true when it acknowledges a pending sequence.
+    pub fn AcceptAck(ack: Packet) -> bool {
+        if (!ack.Ok || ack.Version!=1 || ack.Kind != 2 || !ValidFields(ack.Kind,ack.Priority,ack.Flags,ack.SeqId,ack.PathId,ack.PayloadHex)) { return false; }
+        if (ack.PathId != self.PathId) { return false; }
+        if (!self.Pending.Has(ack.SeqId) || self.Acked.Len()>=self.HistoryLimit || ack.PayloadHex!="") { return false; }
+        self.Pending.Remove(ack.SeqId);
+        self.Retries.Remove(ack.SeqId);
+        self.Acked.Set(ack.SeqId, true);
+        return true;
+    }
+
+    // Handles an inbound data packet: records and returns true only for first delivery.
+    pub fn AcceptData(p: Packet) -> bool {
+        self.LastReceive="Rejected";
+        if (!p.Ok || p.Version!=1 || p.Kind == 2 || p.SeqId<1 || self.Window<1 || !ValidFields(p.Kind,p.Priority,p.Flags,p.SeqId,p.PathId,p.PayloadHex)) { return false; }
+        if (p.PathId != self.PathId) { return false; }
+        if (self.Received.Has(p.SeqId)) {
+            self.Duplicates += 1; self.LastReceive="Duplicate";
+            return false;
+        }
+        if (self.Received.Len()>=self.HistoryLimit) { self.LastReceive="Capacity"; return false; }
+        self.Received.Set(p.SeqId, true); self.LastReceive="Accepted";
+        return true;
+    }
+
+    pub fn SendAck(socket: int64, seq_id: int64) -> bool {
+        return SendFrame(socket, self.Peer, AckPacket(seq_id, self.PathId));
+    }
+
+    // Resends up to max_packets unacknowledged frames. Each frame is dropped after
+    // max_retries resends (Retries counts resends, initial send is not counted).
+    pub fn Retransmit(socket: int64, max_packets: int64, max_retries: int64) -> int64 {
+        if (socket <= 0 || self.Pending.Len() == 0 || max_packets <= 0) { return 0; }
+        const seqs = self.Pending.Keys();
+        const done: List<int64> = List.New();
+        var count: int64 = 0;
+        var i: int64 = 0;
+        while (i < seqs.Len() && count < max_packets) {
+            const seq: int64 = seqs.Get(i as int32);
+            const retries: int64 = self.Retries.Get(seq);
+            const wire: string = self.Pending.Get(seq);
+            if (retries >= max_retries) {
+                done.Push(seq);
+            } else {
+                const sent: int64 = Net.UdpSend(socket, self.Peer, wire);
+                if (sent == wire.Len()) {
+                    self.Retries.Set(seq, retries + 1);
+                    self.Retransmitted += 1;
+                    count += 1;
+                }
+            }
+            i += 1;
+        }
+        var j: int64 = 0;
+        while (j < done.Len()) {
+            const seq: int64 = done.Get(j as int32);
+            self.Pending.Remove(seq);
+            self.Retries.Remove(seq);
+            j += 1;
+        }
+        return count;
+    }
+
+    pub fn ExpireAck(seq_id: int64) -> bool {
+        if (!self.Acked.Has(seq_id)) { return false; }
+        self.Acked.Remove(seq_id);
+        return true;
+    }
+
+    pub fn ExpireReceived(seq_id:int64)->bool {
+        if (!self.Received.Has(seq_id)) { return false; }
+        self.Received.Remove(seq_id); return true;
+    }
 }
 
 pub fn OpenSession(peer: string, path_id: int64, window: int64) -> Session {
+    return OpenSessionWithHistory(peer,path_id,window,4096);
+}
+pub fn OpenSessionWithHistory(peer:string,path_id:int64,window:int64,historyLimit:int64)->Session {
     var w: int64 = window;
-    if (w < 1) { w = 1; }
+    if (w < 1 || w > 256 || path_id<0 || path_id>4294967295 || historyLimit<1 || historyLimit>4096) { w = 0; }
     return new Session {
-        Peer: peer, PathId: path_id, NextSeq: 1, Window: w,
+        Peer: peer, PathId: path_id, NextSeq: 1, Window: w, HistoryLimit:historyLimit,
         Pending: Map.New(), Retries: Map.New(), Acked: Map.New(), Received: Map.New(),
-        Sent: 0, Retransmitted: 0, Duplicates: 0
+        Sent: 0, Retransmitted: 0, Duplicates: 0, LastQueue:"",LastReceive:"",UncertainSeq:0
     };
-}
-
-pub fn PendingCount(s: Session) -> int64 { return s.Pending.Len(); }
-pub fn InFlight(s: Session) -> bool { return s.Pending.Len() > 0; }
-
-// Queues one data packet if the window allows it; returns seq id or 0 when full.
-pub fn QueueData(socket: int64, s: Session, kind: int64, priority: int64, payload_hex: string) -> int64 {
-    if (s.Peer == "" || s.Pending.Len() >= s.Window) { return 0; }
-    let seq: int64 = s.NextSeq;
-    s.NextSeq += 1;
-    let p = NewPacket(kind, priority, seq, s.PathId, payload_hex);
-    let wire: string = Encode(p);
-    s.Pending.Set(seq, wire);
-    s.Retries.Set(seq, 0);
-    s.Sent += 1;
-    if (socket > 0) {
-        let sent: int64 = Net.UdpSend(socket, s.Peer, wire);
-        if (sent != wire.Len()) { return 0; }
-    }
-    return seq;
-}
-
-// Handles an ACK packet. Returns true when it acknowledges a pending sequence.
-pub fn AcceptAck(s: Session, ack: Packet) -> bool {
-    if (!ack.Ok || ack.Kind != 2) { return false; }
-    if (ack.PathId != s.PathId) { return false; }
-    if (!s.Pending.Has(ack.SeqId)) { return false; }
-    s.Pending.Remove(ack.SeqId);
-    s.Retries.Remove(ack.SeqId);
-    s.Acked.Set(ack.SeqId, true);
-    return true;
-}
-
-// Handles an inbound data packet: records and returns true only for first delivery.
-pub fn AcceptData(s: Session, p: Packet) -> bool {
-    if (!p.Ok || p.Kind == 2) { return false; }
-    if (p.PathId != s.PathId) { return false; }
-    if (s.Received.Has(p.SeqId)) {
-        s.Duplicates += 1;
-        return false;
-    }
-    s.Received.Set(p.SeqId, true);
-    return true;
-}
-
-pub fn SendAck(socket: int64, s: Session, seq_id: int64) -> bool {
-    return SendFrame(socket, s.Peer, AckPacket(seq_id, s.PathId));
-}
-
-// Resends up to max_packets unacknowledged frames. Each frame is dropped after
-// max_retries resends (Retries counts resends, initial send is not counted).
-pub fn Retransmit(socket: int64, s: Session, max_packets: int64, max_retries: int64) -> int64 {
-    if (socket <= 0 || s.Pending.Len() == 0 || max_packets <= 0) { return 0; }
-    let seqs = s.Pending.Keys();
-    let done: List<int64> = List.New();
-    var count: int64 = 0;
-    var i: int64 = 0;
-    while (i < seqs.Len() && count < max_packets) {
-        let seq: int64 = seqs.Get(i as int32);
-        let retries: int64 = s.Retries.Get(seq);
-        let wire: string = s.Pending.Get(seq);
-        if (retries >= max_retries) {
-            done.Push(seq);
-        } else {
-            let sent: int64 = Net.UdpSend(socket, s.Peer, wire);
-            if (sent == wire.Len()) {
-                s.Retries.Set(seq, retries + 1);
-                s.Retransmitted += 1;
-                count += 1;
-            }
-        }
-        i += 1;
-    }
-    var j: int64 = 0;
-    while (j < done.Len()) {
-        let seq: int64 = done.Get(j as int32);
-        s.Pending.Remove(seq);
-        s.Retries.Remove(seq);
-        j += 1;
-    }
-    return count;
-}
-
-pub fn ExpireAck(s: Session, seq_id: int64) -> bool {
-    if (!s.Acked.Has(seq_id)) { return false; }
-    s.Acked.Remove(seq_id);
-    return true;
 }
